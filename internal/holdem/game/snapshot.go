@@ -17,6 +17,7 @@ const (
 type PlayerSnapshot struct {
 	UserID            string        `json:"user_id"`
 	Cards             []model.Card  `json:"cards"`
+	Seat              byte          `json:"seat"`
 	Bet               int64         `json:"bet"`
 	Stack             int64         `json:"stack"`
 	Balance           int64         `json:"balance"`
@@ -25,9 +26,16 @@ type PlayerSnapshot struct {
 	IdleTimeRemaining time.Duration `json:"idle_time_remaining"`
 }
 
+type Event string
+
+const (
+	PlayerJoinEvent Event = "PLAYER_JOIN"
+)
+
 type GameStage string
 
 const (
+	IdleStage     GameStage = "IDLE"
 	InitStage     GameStage = "INIT_HANDS"
 	PreflopStage  GameStage = "PREFLOP"
 	FlopStage     GameStage = "FLOP"
@@ -38,6 +46,7 @@ const (
 
 type GameSnapshot struct {
 	SessionID string           `json:"session_id"`
+	Event     Event            `json:"event"`
 	Seq       int64            `json:"seq"`
 	Stage     GameStage        `json:"stage"`
 	Pot       int64            `json:"pot"`
