@@ -32,7 +32,11 @@ func (v *ValidationError) Err() error {
 
 func (v *ValidationError) Error() string {
 	fields := slices.Sorted(maps.Keys(v.Fields))
-	return "invalid input: " + strings.Join(fields, ", ")
+	parts := make([]string, 0, len(fields))
+	for _, field := range fields {
+		parts = append(parts, field+": "+v.Fields[field])
+	}
+	return "invalid input: " + "(" + strings.Join(parts, ", ") + ")"
 }
 
 type RuleError struct {
