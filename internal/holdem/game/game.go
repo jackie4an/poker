@@ -33,7 +33,7 @@ const maxIdleDuration = 5 * time.Minute
 
 type player struct {
 	*PlayerSnapshot
-	snapBroadcast chan GameSnapshot
+	snapBroadcast chan GameSnapshot // buffer 1
 	idleTimer     *time.Timer
 }
 
@@ -43,6 +43,7 @@ type Game struct {
 	cmdQue      chan cmd
 	finished    chan struct{}
 	externalCtx context.Context
+	once        sync.Once
 	// board info
 	players []*player
 	board   []model.Card
@@ -77,12 +78,13 @@ func New(ctx context.Context, seats byte, bigBlind int) (*Game, error) {
 		cmdQue:        make(chan cmd),
 		finished:      make(chan struct{}),
 		externalCtx:   ctx,
+		once:          sync.Once{},
 		players:       make([]*player, seats),
 		board:         nil,
 		seats:         seats,
 		bigBlind:      bigBlind,
 		startingStack: int64(bigBlind) * 100,
-		state:         0,
+		state:         gameIdle,
 		stage:         IdleStage,
 		round:         0,
 		pot:           0,
@@ -97,8 +99,9 @@ func New(ctx context.Context, seats byte, bigBlind int) (*Game, error) {
 func (g *Game) Run() error {
 	defer g.Close()
 
-	g.state = gameIdle
-	g.idleTimer = time.NewTimer(maxIdleDuration)
+	if g.state == gameIdle {
+		g.idleTimer = time.NewTimer(maxIdleDuration)
+	}
 
 	for {
 		select {
@@ -144,6 +147,11 @@ func (g *Game) Join(ctx context.Context, userID string, balance int64) JoinRespo
 
 	// wait for response; should be idempotent
 	select {
+	case <-g.finished:
+		return JoinResponse{
+			Err:     ErrGameFinished,
+			Balance: balance,
+		}
 	case <-ctx.Done():
 		return JoinResponse{
 			Err:     ctx.Err(),
@@ -155,17 +163,18 @@ func (g *Game) Join(ctx context.Context, userID string, balance int64) JoinRespo
 }
 
 func (g *Game) Close() {
-	close(g.finished)
-	g.idleTimer.Stop()
-	for _, p := range g.players {
-		if p != nil {
-			close(p.snapBroadcast)
-			if p.idleTimer != nil {
-				p.idleTimer.Stop()
+	g.once.Do(func() {
+		close(g.finished)
+		g.idleTimer.Stop()
+		for _, p := range g.players {
+			if p != nil {
+				close(p.snapBroadcast)
+				if p.idleTimer != nil {
+					p.idleTimer.Stop()
+				}
 			}
 		}
-	}
-	close(g.cmdQue)
+	})
 }
 
 func (g *Game) handle(cmd cmd) {
@@ -190,11 +199,10 @@ func (g *Game) join(cmd joinCmd) {
 
 	if p, found := g.isExists(cmd.uid); found {
 		cmd.resp <- JoinResponse{
-			Err:           fmt.Errorf("player %s: %w", cmd.uid, ErrAlreadyExists),
-			Seat:          p.Seat,
-			Stack:         p.Stack,
-			Balance:       p.Balance,
-			SnapBroadcast: p.snapBroadcast,
+			Err:     fmt.Errorf("player %s: %w", cmd.uid, ErrAlreadyExists),
+			Seat:    p.Seat,
+			Stack:   p.Stack,
+			Balance: p.Balance,
 		}
 		return
 	}
@@ -212,16 +220,16 @@ func (g *Game) join(cmd joinCmd) {
 		PlayerSnapshot: &PlayerSnapshot{
 			UserID:            cmd.uid,
 			Cards:             nil,
-			Seat:              seat,
+			Seat:              seat + 1,
 			Bet:               0,
 			Stack:             g.startingStack,
 			Balance:           cmd.balance - g.startingStack,
-			State:             PlayerFolded,
+			State:             PlayerWaiting,
 			HasCards:          false,
 			IdleTimeRemaining: 0,
 		},
 		idleTimer:     nil,
-		snapBroadcast: make(chan GameSnapshot),
+		snapBroadcast: make(chan GameSnapshot, 1),
 	}
 
 	g.players[seat] = p
@@ -231,16 +239,15 @@ func (g *Game) join(cmd joinCmd) {
 		go g.sendCmd(startCmd{})
 	}
 
-	// blocks until all snaps have been sent or timeout expires
-	g.sendSnapshot(g.takeSnapshot(PlayerJoinEvent))
-
 	cmd.resp <- JoinResponse{
 		Err:           nil,
-		Seat:          seat,
+		Seat:          seat + 1,
 		Stack:         p.Stack,
 		Balance:       p.Balance,
 		SnapBroadcast: p.snapBroadcast,
 	}
+
+	g.sendSnapshot(g.takeSnapshot(PlayerJoinEvent))
 }
 
 func (g *Game) sendCmd(cmd cmd) {
@@ -251,21 +258,23 @@ func (g *Game) sendCmd(cmd cmd) {
 }
 
 func (g *Game) sendSnapshot(snap GameSnapshot) {
-	var wg sync.WaitGroup
 	for _, p := range g.players {
 		if p == nil {
 			continue
 		}
-		wg.Go(func() {
-			select {
-			case <-g.finished:
-			case p.snapBroadcast <- snap:
-			case <-time.After(time.Second):
-			}
-		})
+		s := snap.WithProtectExcept(p.UserID)
+		// drain stale snapshot
+		select {
+		case <-p.snapBroadcast:
+		default:
+		}
+		// send non-blocking
+		select {
+		case <-g.finished:
+		case p.snapBroadcast <- s:
+		default:
+		}
 	}
-	wg.Wait()
-	g.seq++
 }
 
 func (g *Game) takeSnapshot(e Event) GameSnapshot {
@@ -276,7 +285,7 @@ func (g *Game) takeSnapshot(e Event) GameSnapshot {
 		}
 	}
 
-	return GameSnapshot{
+	snap := GameSnapshot{
 		SessionID: g.id,
 		Event:     e,
 		Seq:       g.seq,
@@ -285,6 +294,9 @@ func (g *Game) takeSnapshot(e Event) GameSnapshot {
 		Players:   ps,
 		Board:     append([]model.Card(nil), g.board...),
 	}
+	g.seq++
+
+	return snap
 }
 
 func (g *Game) isFull() (byte, bool) {

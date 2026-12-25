@@ -9,9 +9,10 @@ import (
 type PlayerState string
 
 const (
-	PlayerIdle   PlayerState = "PLAYER_IDLE"
-	PlayerActive PlayerState = "PLAYER_ACTIVE"
-	PlayerFolded PlayerState = "PLAYER_FOLDED"
+	PlayerIdle    PlayerState = "PLAYER_IDLE"
+	PlayerActive  PlayerState = "PLAYER_ACTIVE"
+	PlayerWaiting PlayerState = "PLAYER_WAITING"
+	PlayerFolded  PlayerState = "PLAYER_FOLDED"
 )
 
 type PlayerSnapshot struct {
@@ -67,6 +68,7 @@ func (gs GameSnapshot) WithProtectExcept(userID string) GameSnapshot {
 	}
 	return GameSnapshot{
 		SessionID: gs.SessionID,
+		Event:     gs.Event,
 		Seq:       gs.Seq,
 		Stage:     gs.Stage,
 		Pot:       gs.Pot,
